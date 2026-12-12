@@ -1,0 +1,254 @@
+from datetime import datetime, timedelta, timezone
+import subprocess
+import sys
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from cloud import services as cloud_services
+from cloud.models import Node
+from cloud.router import router as cloud_router
+from config.db import Base, get_db
+from jobs.models import Job
+from jobs import db as jobs_db
+from jobs.router import router as jobs_router
+
+
+@pytest.fixture
+def broker(monkeypatch):
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(jobs_router)
+    app.include_router(cloud_router)
+
+    def override_db():
+        with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_db
+    now = datetime(2025, 3, 3, tzinfo=timezone.utc)
+    monkeypatch.setattr(cloud_services, "utcnow", lambda: now)
+    monkeypatch.setattr(cloud_services.random, "random", lambda: 0.5)
+    monkeypatch.setattr(cloud_services.random, "uniform", lambda lower, upper: 4.0)
+    with TestClient(app) as client:
+        yield client, session_factory, now
+    engine.dispose()
+
+
+def test_submit_duplicate_get_and_cancel_job(broker):
+    client, _, _ = broker
+    submission = {"team": "vision", "gpus": 4, "estimated_minutes": 60,
+                  "priority": "high", "idempotency_key": "job-1"}
+    first = client.post("/api/jobs", json=submission)
+    assert first.status_code == 201
+    job = first.json()
+    assert job["status"] == "queued"
+    duplicate = client.post("/api/jobs", json=submission)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["id"] == job["id"]
+    assert client.get(f"/api/jobs/{job['id']}").json()["team"] == "vision"
+    cancelled = client.post(f"/api/jobs/{job['id']}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    assert client.post(f"/api/jobs/{job['id']}/cancel").status_code == 400
+
+
+def test_node_readiness_and_minimum_billing(broker, monkeypatch):
+    client, _, now = broker
+    response = client.post("/api/nodes", json={"node_type": "gpu-m"})
+    assert response.status_code == 201
+    node = response.json()
+    assert node["status"] == "launching"
+    assert node["total_gpus"] == 4
+    monkeypatch.setattr(cloud_services, "utcnow", lambda: now + timedelta(minutes=5))
+    node = client.get(f"/api/nodes/{node['id']}").json()
+    assert node["status"] == "ready"
+    terminated = client.delete(f"/api/nodes/{node['id']}")
+    assert terminated.status_code == 200
+    assert terminated.json()["status"] == "terminated"
+    assert terminated.json()["total_cost"] == pytest.approx(0.75)
+
+
+@pytest.mark.parametrize("gpus", [1, 2, 4, 8])
+def test_valid_gpu_requests(broker, gpus):
+    client, _, _ = broker
+    response = client.post("/api/jobs", json={"team": "speech", "gpus": gpus, "estimated_minutes": 1})
+    assert response.status_code == 201
+
+
+@pytest.mark.parametrize("payload", [
+    {"team": "speech", "gpus": 3, "estimated_minutes": 1},
+    {"team": "speech", "gpus": 16, "estimated_minutes": 1},
+    {"team": "speech", "gpus": 1, "estimated_minutes": 0},
+    {"team": "speech", "gpus": 1, "estimated_minutes": 1, "priority": "urgent"},
+])
+def test_invalid_job_submissions(broker, payload):
+    client, _, _ = broker
+    assert client.post("/api/jobs", json=payload).status_code == 422
+
+
+def test_queue_order_filters_pagination_and_delete(broker):
+    client, _, _ = broker
+    jobs = []
+    for team, priority in [("vision", "low"), ("speech", "normal"), ("vision", "high")]:
+        response = client.post("/api/jobs", json={
+            "team": team, "gpus": 1, "estimated_minutes": 5, "priority": priority,
+        })
+        jobs.append(response.json())
+    assert [job["priority"] for job in client.get("/api/jobs/queue").json()] == ["high", "normal", "low"]
+    assert len(client.get("/api/jobs/queue", params={"team": "vision", "limit": 1}).json()) == 1
+    assert len(client.get("/api/jobs", params={"team": "vision", "status": "queued", "priority": "high"}).json()) == 1
+    assert client.delete(f"/api/jobs/{jobs[0]['id']}").status_code == 400
+    assert client.post(f"/api/jobs/{jobs[0]['id']}/cancel").status_code == 200
+    assert client.delete(f"/api/jobs/{jobs[0]['id']}").status_code == 200
+    assert client.get(f"/api/jobs/{jobs[0]['id']}").status_code == 404
+    assert client.post("/api/jobs/missing/cancel").status_code == 404
+
+
+@pytest.mark.parametrize("node_type,gpus,price", [
+    ("gpu-s", 1, 1.0), ("gpu-m", 4, 4.5), ("gpu-l", 8, 8.5),
+])
+def test_node_specifications_and_interruptible_price(broker, node_type, gpus, price):
+    client, _, _ = broker
+    node = client.post("/api/nodes", json={"node_type": node_type, "is_interruptible": True}).json()
+    assert node["total_gpus"] == gpus
+    assert node["price_per_hour"] == pytest.approx(price * 0.35)
+    assert node["is_interruptible"] is True
+
+
+def test_node_limit_and_termination_history(broker):
+    client, _, _ = broker
+    nodes = [client.post("/api/nodes", json={"node_type": "gpu-s"}).json() for _ in range(10)]
+    assert client.post("/api/nodes", json={"node_type": "gpu-s"}).status_code == 409
+    assert len(client.get("/api/nodes").json()) == 10
+    node_id = nodes[0]["id"]
+    first = client.delete(f"/api/nodes/{node_id}")
+    second = client.delete(f"/api/nodes/{node_id}")
+    assert first.json() == second.json()
+    assert client.post("/api/nodes", json={"node_type": "gpu-s"}).status_code == 201
+    assert client.get(f"/api/nodes/{node_id}").json()["status"] == "terminated"
+    assert client.get("/api/nodes/missing").status_code == 404
+    assert client.delete("/api/nodes/missing").status_code == 404
+    assert client.post("/api/nodes", json={"node_type": "unknown"}).status_code == 422
+
+
+def test_failed_launch_after_fifteen_minutes(broker, monkeypatch):
+    client, _, now = broker
+    monkeypatch.setattr(cloud_services.random, "random", lambda: 0.01)
+    node = client.post("/api/nodes", json={"node_type": "gpu-s"}).json()
+    monkeypatch.setattr(cloud_services, "utcnow", lambda: now + timedelta(minutes=14))
+    assert client.get(f"/api/nodes/{node['id']}").json()["status"] == "launching"
+    monkeypatch.setattr(cloud_services, "utcnow", lambda: now + timedelta(minutes=15))
+    failed = client.get(f"/api/nodes/{node['id']}").json()
+    assert failed["status"] == "failed"
+    assert failed["total_cost"] == pytest.approx(0.25)
+    assert client.delete(f"/api/nodes/{node['id']}").json()["status"] == "failed"
+
+
+def test_termination_rejects_assigned_active_jobs(broker):
+    client, session_factory, _ = broker
+    node = client.post("/api/nodes", json={"node_type": "gpu-m"}).json()
+    job = client.post("/api/jobs", json={"team": "vision", "gpus": 1, "estimated_minutes": 5}).json()
+    with session_factory() as session:
+        session.get(Job, job["id"]).node_id = node["id"]
+        session.commit()
+    assert client.delete(f"/api/nodes/{node['id']}").status_code == 409
+    assert client.get(f"/api/nodes/{node['id']}").json()["status"] == "launching"
+
+
+def test_new_session_preserves_launch_decision(broker, monkeypatch):
+    client, session_factory, now = broker
+    node = client.post("/api/nodes", json={"node_type": "gpu-s"}).json()
+    with session_factory() as session:
+        stored = session.get(Node, node["id"])
+        assert stored.launch_transition_at is not None
+        assert stored.launch_will_fail is False
+    monkeypatch.setattr(cloud_services, "utcnow", lambda: now + timedelta(minutes=4))
+    assert client.get(f"/api/nodes/{node['id']}").json()["status"] == "ready"
+
+
+@pytest.mark.xfail(strict=True, raises=TypeError, reason="SQLite returns naive timestamps during cancellation")
+def test_cancel_running_job_releases_gpus(broker):
+    client, session_factory, _ = broker
+    node = client.post("/api/nodes", json={"node_type": "gpu-m"}).json()
+    job = client.post("/api/jobs", json={"team": "vision", "gpus": 2, "estimated_minutes": 5}).json()
+    with session_factory() as session:
+        stored_node = session.get(Node, node["id"])
+        stored_node.used_gpus = 2
+        stored_job = session.get(Job, job["id"])
+        stored_job.node_id = node["id"]
+        stored_job.status = "running"
+        stored_job.started_at = datetime.now(timezone.utc) - timedelta(minutes=30)
+        session.commit()
+    response = client.post(f"/api/jobs/{job['id']}/cancel")
+    assert response.status_code == 200
+    assert response.json()["gpu_hours"] == pytest.approx(1.0, abs=0.01)
+    assert client.get(f"/api/nodes/{node['id']}").json()["free_gpus"] == 4
+
+
+def test_cancel_running_job_with_timezone_aware_timestamps(broker):
+    client, session_factory, now = broker
+    node_id = client.post("/api/nodes", json={"node_type": "gpu-m"}).json()["id"]
+    job_id = client.post("/api/jobs", json={"team": "vision", "gpus": 2, "estimated_minutes": 5}).json()["id"]
+    with session_factory() as session:
+        node = session.get(Node, node_id)
+        node.used_gpus = 2
+        job = session.get(Job, job_id)
+        job.node_id = node_id
+        job.node = node
+        job.status = "running"
+        job.started_at = now - timedelta(minutes=30)
+        cancelled = jobs_db.cancel_job(session, job, current_time=now)
+        assert cancelled.status == "cancelled"
+        assert cancelled.gpu_hours == pytest.approx(1.0)
+        assert node.used_gpus == 0
+        assert node.last_idle_at is not None
+
+
+def test_launch_state_survives_database_reopen(tmp_path, monkeypatch):
+    path = tmp_path / "broker.sqlite"
+    url = f"sqlite:///{path}"
+    engine = create_engine(url)
+    Base.metadata.create_all(engine)
+    now = datetime(2025, 3, 3, tzinfo=timezone.utc)
+    monkeypatch.setattr(cloud_services, "utcnow", lambda: now)
+    monkeypatch.setattr(cloud_services.random, "random", lambda: 0.5)
+    monkeypatch.setattr(cloud_services.random, "uniform", lambda lower, upper: 4.0)
+    from cloud.schema import NodeCreate
+
+    with sessionmaker(bind=engine)() as session:
+        node_id = cloud_services.launch_node(session, NodeCreate(node_type="gpu-s")).id
+    engine.dispose()
+    reopened = create_engine(url)
+    monkeypatch.setattr(cloud_services, "utcnow", lambda: now + timedelta(minutes=4))
+    with sessionmaker(bind=reopened)() as session:
+        node = cloud_services.get_node(session, node_id)
+        assert node.status == "ready"
+        assert node.ready_at is not None
+    reopened.dispose()
+
+
+@pytest.mark.xfail(strict=True, reason="User mapper references undefined Notification model")
+def test_main_application_mappers_configure():
+    result = subprocess.run(
+        [sys.executable, "-c", "from main import app; from sqlalchemy.orm import configure_mappers; configure_mappers()"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.xfail(strict=True, reason="GPU-hours currently prefer replay actual_minutes over elapsed run time")
+def test_gpu_hours_use_elapsed_runtime_not_trace_actual():
+    start = datetime(2025, 3, 3, tzinfo=timezone.utc)
+    job = Job(gpus=2, actual_minutes=60, started_at=start, finished_at=start + timedelta(minutes=30))
+    assert job.calculate_gpu_hours() == pytest.approx(1.0)
