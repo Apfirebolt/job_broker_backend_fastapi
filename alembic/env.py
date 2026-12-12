@@ -11,6 +11,8 @@ load_dotenv()
 # Import Base metadata and models for autogenerate detection
 from config.db import Base
 from auth.models import User
+from jobs.models import Job
+from cloud.models import Node
 
 
 # Alembic Config object
