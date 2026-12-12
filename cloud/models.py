@@ -64,6 +64,8 @@ class Node(Base):
         nullable=False,
     )
     ready_at = Column(DateTime(timezone=True), nullable=True)
+    launch_transition_at = Column(DateTime(timezone=True), nullable=True)
+    launch_will_fail = Column(Boolean, nullable=False, default=False, server_default="false")
     terminated_at = Column(DateTime(timezone=True), nullable=True)
     last_idle_at = Column(DateTime(timezone=True), nullable=True)  # Used by Idle Reaper
 

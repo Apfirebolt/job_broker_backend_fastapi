@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from auth.router import router as auth_router
+from cloud.router import router as cloud_router
 from jobs.router import router as jobs_router
 
 
@@ -34,6 +35,7 @@ async def health_check():
 
 
 app.include_router(auth_router, prefix="")
+app.include_router(cloud_router, prefix="")
 app.include_router(jobs_router, prefix="")
 
 if __name__ == "__main__":

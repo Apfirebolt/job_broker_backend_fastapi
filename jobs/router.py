@@ -18,8 +18,6 @@ def submit_job(
 ):
     """
     Submit a job to the Job Broker.
-    - Idempotent: submitting with the same 'idempotency_key' returns the existing job (HTTP 200).
-    - Requires: team, gpus (1, 2, 4, 8), estimated_minutes, priority (low, normal, high).
     """
     job, created = services.submit_job(db, request)
     if not created:
