@@ -1,11 +1,14 @@
 from typing import List, Optional, Tuple
+from datetime import datetime, timezone
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from cloud import services as cloud_services
+from cloud.models import Node, NodeStatus
 from . import db as jobs_db
 from .models import Job, JobPriority, JobStatus
-from .schema import JobCreate
+from .schema import JobCreate, CostReportResponse, CostReportItem
 
 
 VALID_GPUS = {1, 2, 4, 8}
@@ -108,3 +111,142 @@ def delete_job(db: Session, job_id: str) -> dict:
 
     jobs_db.delete_job(db, job)
     return {"message": f"Job '{job_id}' deleted successfully."}
+
+
+def get_cost_report(
+    db: Session,
+    start_time: datetime,
+    end_time: datetime,
+) -> CostReportResponse:
+    """
+    Generate a cost report for a time window.
+    
+    Includes:
+    - Per-team GPU-hours and costs
+    - Idle node cost attribution
+    - Wait-time percentiles
+    - Total cluster cost
+    
+    Cost Attribution Policy:
+    - Direct job cost: Charged at node.price_per_hour * gpu_hours
+    - Idle node cost: Attributed to the assigned team (if any) pro-rata by duration
+      If a node has no assigned team, idle cost is counted as cluster overhead
+    """
+    # Ensure UTC timezone
+    if start_time.tzinfo is None:
+        start_time = start_time.replace(tzinfo=timezone.utc)
+    if end_time.tzinfo is None:
+        end_time = end_time.replace(tzinfo=timezone.utc)
+
+    # Fetch all jobs completed or finished in the time window
+    completed_jobs = db.query(Job).filter(
+        Job.finished_at.isnot(None),
+        Job.finished_at >= start_time,
+        Job.finished_at <= end_time,
+    ).all()
+
+    # Fetch all nodes that were alive (terminated or failed) in the time window
+    nodes_in_window = db.query(Node).filter(
+        Node.terminated_at.isnot(None),
+        Node.terminated_at >= start_time,
+        Node.terminated_at <= end_time,
+    ).all()
+
+    # Aggregate data by team
+    team_data: dict[str, dict] = {}
+
+    # Process completed jobs
+    for job in completed_jobs:
+        team = job.team
+        if team not in team_data:
+            team_data[team] = {
+                "gpu_hours": 0.0,
+                "direct_job_cost": 0.0,
+                "wait_times": [],
+                "total_jobs": 0,
+                "succeeded_jobs": 0,
+                "failed_jobs": 0,
+                "cancelled_jobs": 0,
+                "idle_allocated_cost": 0.0,
+            }
+
+        team_data[team]["gpu_hours"] += job.gpu_hours or 0.0
+        team_data[team]["direct_job_cost"] += job.cost or 0.0
+        team_data[team]["total_jobs"] += 1
+
+        if job.status == JobStatus.SUCCEEDED.value:
+            team_data[team]["succeeded_jobs"] += 1
+        elif job.status == JobStatus.FAILED.value:
+            team_data[team]["failed_jobs"] += 1
+        elif job.status == JobStatus.CANCELLED.value:
+            team_data[team]["cancelled_jobs"] += 1
+
+        if job.wait_time_seconds is not None:
+            team_data[team]["wait_times"].append(job.wait_time_seconds)
+
+    # Process node idle costs
+    total_idle_cost = 0.0
+    for node in nodes_in_window:
+        node_cost = node.total_cost or 0.0
+        
+        # Calculate GPU cost used by jobs
+        job_gpu_cost = 0.0
+        for job in completed_jobs:
+            if job.node_id == node.id:
+                job_gpu_cost += job.cost or 0.0
+
+        # Idle cost = total node cost - direct job costs on that node
+        idle_cost = max(0.0, node_cost - job_gpu_cost)
+        total_idle_cost += idle_cost
+
+        # Allocate idle cost to assigned team (if any), pro-rata by usage
+        if node.assigned_team and node.assigned_team in team_data:
+            team_data[node.assigned_team]["idle_allocated_cost"] += idle_cost
+
+    # Build report items
+    report_items: list[CostReportItem] = []
+    total_cluster_cost = 0.0
+
+    for team, data in sorted(team_data.items()):
+        wait_times = sorted(data["wait_times"])
+        
+        p50_wait = None
+        p95_wait = None
+        p99_wait = None
+        
+        if wait_times:
+            n = len(wait_times)
+            p50_idx = max(0, int(n * 0.50) - 1)
+            p95_idx = max(0, int(n * 0.95) - 1)
+            p99_idx = max(0, int(n * 0.99) - 1)
+            
+            p50_wait = wait_times[p50_idx]
+            p95_wait = wait_times[p95_idx]
+            p99_wait = wait_times[p99_idx]
+
+        total_team_cost = data["direct_job_cost"] + data["idle_allocated_cost"]
+        total_cluster_cost += total_team_cost
+
+        item = CostReportItem(
+            team=team,
+            gpu_hours=data["gpu_hours"],
+            direct_job_cost=round(data["direct_job_cost"], 4),
+            idle_allocated_cost=round(data["idle_allocated_cost"], 4),
+            total_cost=round(total_team_cost, 4),
+            total_jobs=data["total_jobs"],
+            succeeded_jobs=data["succeeded_jobs"],
+            failed_jobs=data["failed_jobs"],
+            cancelled_jobs=data["cancelled_jobs"],
+            p50_wait_time_seconds=p50_wait,
+            p95_wait_time_seconds=p95_wait,
+            p99_wait_time_seconds=p99_wait,
+        )
+        report_items.append(item)
+
+    return CostReportResponse(
+        start_time=start_time,
+        end_time=end_time,
+        total_cluster_cost=round(total_cluster_cost, 4),
+        total_idle_cost=round(total_idle_cost, 4),
+        teams=report_items,
+    )

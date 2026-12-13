@@ -1,11 +1,12 @@
 from typing import List, Optional
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from config.db import get_db
 from . import services
 from .models import JobPriority, JobStatus
-from .schema import JobCreate, JobResponse, JobSummary
+from .schema import JobCreate, JobResponse, JobSummary, CostReportResponse
 
 router = APIRouter(tags=["Jobs"], prefix="/api/jobs")
 
@@ -85,3 +86,15 @@ def delete_job(job_id: str, db: Session = Depends(get_db)):
     Active jobs must be cancelled before deletion.
     """
     return services.delete_job(db, job_id)
+
+
+@router.get("/cost-report", response_model=CostReportResponse)
+def get_cost_report(
+    start_time: datetime = Query(..., description="Cost report start time (UTC)"),
+    end_time: datetime = Query(..., description="Cost report end time (UTC)"),
+    db: Session = Depends(get_db),
+):
+    """
+    Generate a cost report for a time window.
+    """
+    return services.get_cost_report(db, start_time, end_time)
