@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 import subprocess
 import sys
@@ -75,6 +76,112 @@ def test_node_readiness_and_minimum_billing(broker, monkeypatch):
     assert terminated.status_code == 200
     assert terminated.json()["status"] == "terminated"
     assert terminated.json()["total_cost"] == pytest.approx(0.75)
+
+
+def test_scheduler_tick_starts_job_when_node_becomes_ready(broker, monkeypatch):
+    from scheduler import engine
+    from scheduler.worker import broker_tick
+
+    client, session_factory, now = broker
+    monkeypatch.setattr(engine, "SessionLocal", session_factory)
+    node_id = client.post("/api/nodes", json={"node_type": "gpu-m"}).json()["id"]
+    job_id = client.post("/api/jobs", json={
+        "team": "vision", "gpus": 2, "estimated_minutes": 30,
+        "submitted_at": now.isoformat(),
+    }).json()["id"]
+    broker_tick(now + timedelta(minutes=4))
+    with session_factory() as session:
+        node = session.get(Node, node_id)
+        job = session.get(Job, job_id)
+        assert node.status == "ready"
+        assert node.used_gpus == 2
+        assert node.assigned_team == "vision"
+        assert job.status == "running"
+        assert job.node_id == node_id
+
+
+def test_scheduler_shares_capacity_only_with_same_team(broker, monkeypatch):
+    from scheduler import engine
+
+    client, session_factory, now = broker
+    monkeypatch.setattr(engine, "SessionLocal", session_factory)
+    node_id = client.post("/api/nodes", json={"node_type": "gpu-m"}).json()["id"]
+    job_ids = []
+    for team in ("vision", "vision", "speech"):
+        response = client.post("/api/jobs", json={
+            "team": team, "gpus": 2, "estimated_minutes": 30,
+            "submitted_at": now.isoformat(),
+        })
+        job_ids.append(response.json()["id"])
+    engine.broker_tick(now + timedelta(minutes=4))
+    with session_factory() as session:
+        assert session.get(Node, node_id).used_gpus == 4
+        assert [session.get(Job, job_id).status for job_id in job_ids] == [
+            "running", "running", "queued",
+        ]
+
+
+def test_scheduler_preserves_launch_failure_and_billing(broker, monkeypatch):
+    from scheduler import engine
+
+    client, session_factory, now = broker
+    monkeypatch.setattr(engine, "SessionLocal", session_factory)
+    monkeypatch.setattr(cloud_services.random, "random", lambda: 0.01)
+    node_id = client.post("/api/nodes", json={"node_type": "gpu-s"}).json()["id"]
+    engine.broker_tick(now + timedelta(minutes=5))
+    with session_factory() as session:
+        assert session.get(Node, node_id).status == "launching"
+    engine.broker_tick(now + timedelta(minutes=15))
+    with session_factory() as session:
+        node = session.get(Node, node_id)
+        assert node.status == "failed"
+        assert node.total_cost == pytest.approx(0.25)
+
+
+def test_scheduler_completes_jobs_and_reaps_idle_nodes(broker, monkeypatch):
+    from scheduler import engine
+
+    client, session_factory, now = broker
+    monkeypatch.setattr(engine, "SessionLocal", session_factory)
+    node_id = client.post("/api/nodes", json={"node_type": "gpu-m"}).json()["id"]
+    job_id = client.post("/api/jobs", json={
+        "team": "vision", "gpus": 2, "estimated_minutes": 1,
+        "submitted_at": now.isoformat(),
+    }).json()["id"]
+    engine.broker_tick(now + timedelta(minutes=4))
+    engine.broker_tick(now + timedelta(minutes=5))
+    with session_factory() as session:
+        assert session.get(Job, job_id).status == "succeeded"
+        assert session.get(Node, node_id).used_gpus == 0
+    engine.broker_tick(now + timedelta(minutes=15))
+    with session_factory() as session:
+        node = session.get(Node, node_id)
+        assert node.status == "terminated"
+        assert node.total_cost == pytest.approx(1.125)
+
+
+def test_scheduler_lifespan_runs_background_tick(broker, monkeypatch):
+    from scheduler import engine, worker
+
+    client, session_factory, now = broker
+    monkeypatch.setattr(engine, "SessionLocal", session_factory)
+    node_id = client.post("/api/nodes", json={"node_type": "gpu-s"}).json()["id"]
+    monkeypatch.setattr(worker, "broker_tick", lambda: engine.broker_tick(now + timedelta(minutes=4)))
+
+    async def exercise_lifespan():
+        ticked = asyncio.Event()
+
+        async def run_tick(function):
+            function()
+            ticked.set()
+
+        monkeypatch.setattr(worker.asyncio, "to_thread", run_tick)
+        async with worker.scheduler_lifespan(FastAPI()):
+            await asyncio.wait_for(ticked.wait(), timeout=1)
+
+    asyncio.run(exercise_lifespan())
+    with session_factory() as session:
+        assert session.get(Node, node_id).status == "ready"
 
 
 @pytest.mark.parametrize("gpus", [1, 2, 4, 8])
@@ -236,7 +343,6 @@ def test_launch_state_survives_database_reopen(tmp_path, monkeypatch):
     reopened.dispose()
 
 
-@pytest.mark.xfail(strict=True, reason="User mapper references undefined Notification model")
 def test_main_application_mappers_configure():
     result = subprocess.run(
         [sys.executable, "-c", "from main import app; from sqlalchemy.orm import configure_mappers; configure_mappers()"],

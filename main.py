@@ -5,19 +5,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from auth.router import router as auth_router
 from cloud.router import router as cloud_router
 from jobs.router import router as jobs_router
-
+from scheduler.worker import scheduler_lifespan
 
 app = FastAPI(
     title="Job Broker API",
     docs_url="/docs",
     openapi_url="/openapi.json",
     version="0.0.1",
+    lifespan=scheduler_lifespan,
 )
 
 # Allowed frontend origins
 origins = [
     "http://localhost:3000",
-    "http://localhost:8000",
+    "http://localhost:5173",
+    "http://localhost:8080",
 ]
 
 app.add_middleware(
