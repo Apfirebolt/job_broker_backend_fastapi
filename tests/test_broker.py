@@ -78,6 +78,106 @@ def test_node_readiness_and_minimum_billing(broker, monkeypatch):
     assert terminated.json()["total_cost"] == pytest.approx(0.75)
 
 
+def test_scheduler_launches_once_and_starts_queued_job(broker, monkeypatch):
+    from scheduler import engine
+
+    client, session_factory, now = broker
+    monkeypatch.setattr(engine, "SessionLocal", session_factory)
+    job_id = client.post("/api/jobs", json={
+        "team": "vision", "gpus": 2, "estimated_minutes": 30,
+        "submitted_at": now.isoformat(),
+    }).json()["id"]
+    engine.broker_tick(now)
+    engine.broker_tick(now + timedelta(minutes=1))
+    with session_factory() as session:
+        nodes = session.query(Node).all()
+        assert len(nodes) == 1
+        assert nodes[0].node_type == "gpu-m"
+        assert nodes[0].status == "launching"
+        assert session.get(Job, job_id).status == "queued"
+    engine.broker_tick(now + timedelta(minutes=4))
+    with session_factory() as session:
+        node = session.query(Node).one()
+        job = session.get(Job, job_id)
+        assert node.status == "ready"
+        assert node.used_gpus == 2
+        assert job.status == "running"
+        assert job.node_id == node.id
+
+
+def test_scheduler_limits_nodes_and_reuses_finished_capacity(broker, monkeypatch):
+    from scheduler import engine
+
+    client, session_factory, now = broker
+    monkeypatch.setattr(engine, "SessionLocal", session_factory)
+    job_ids = []
+    for job_number in range(11):
+        response = client.post("/api/jobs", json={
+            "team": "vision", "gpus": 8, "estimated_minutes": 1,
+            "submitted_at": (now + timedelta(seconds=job_number)).isoformat(),
+        })
+        assert response.status_code == 201
+        job_ids.append(response.json()["id"])
+
+    engine.broker_tick(now + timedelta(seconds=11))
+    engine.broker_tick(now + timedelta(minutes=1))
+    with session_factory() as session:
+        assert session.query(Node).count() == 10
+        assert all(session.get(Job, job_id).status == "queued" for job_id in job_ids)
+
+    engine.broker_tick(now + timedelta(minutes=4, seconds=11))
+    with session_factory() as session:
+        assert session.query(Node).count() == 10
+        assert sum(session.get(Job, job_id).status == "running" for job_id in job_ids) == 10
+        assert session.get(Job, job_ids[-1]).status == "queued"
+
+    engine.broker_tick(now + timedelta(minutes=5, seconds=11))
+    with session_factory() as session:
+        assert session.query(Node).count() == 10
+        assert session.get(Job, job_ids[-1]).status == "running"
+        assert sum(session.get(Job, job_id).status == "succeeded" for job_id in job_ids) == 10
+
+
+def test_scheduler_counts_launching_capacity_by_team(broker, monkeypatch):
+    from scheduler import engine
+
+    client, session_factory, now = broker
+    monkeypatch.setattr(engine, "SessionLocal", session_factory)
+    client.post("/api/nodes", json={"node_type": "gpu-m"})
+    for team in ("vision", "vision", "speech"):
+        client.post("/api/jobs", json={
+            "team": team, "gpus": 2, "estimated_minutes": 30,
+            "submitted_at": now.isoformat(),
+        })
+    engine.broker_tick(now)
+    engine.broker_tick(now + timedelta(minutes=1))
+    with session_factory() as session:
+        nodes = session.query(Node).all()
+        assert len(nodes) == 2
+        assert all(node.status == "launching" for node in nodes)
+
+
+def test_scheduler_replaces_failed_launch(broker, monkeypatch):
+    from scheduler import engine
+
+    client, session_factory, now = broker
+    monkeypatch.setattr(engine, "SessionLocal", session_factory)
+    monkeypatch.setattr(cloud_services.random, "random", lambda: 0.01)
+    job_id = client.post("/api/jobs", json={
+        "team": "vision", "gpus": 1, "estimated_minutes": 30,
+        "submitted_at": now.isoformat(),
+    }).json()["id"]
+    engine.broker_tick(now)
+    monkeypatch.setattr(cloud_services.random, "random", lambda: 0.5)
+    engine.broker_tick(now + timedelta(minutes=15))
+    with session_factory() as session:
+        assert sorted(node.status for node in session.query(Node).all()) == ["failed", "launching"]
+        assert session.get(Job, job_id).status == "queued"
+    engine.broker_tick(now + timedelta(minutes=19))
+    with session_factory() as session:
+        assert session.get(Job, job_id).status == "running"
+
+
 def test_scheduler_tick_starts_job_when_node_becomes_ready(broker, monkeypatch):
     from scheduler import engine
     from scheduler.worker import broker_tick

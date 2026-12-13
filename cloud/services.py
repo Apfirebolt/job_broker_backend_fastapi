@@ -52,15 +52,7 @@ def _refresh_launches(db: Session, now: datetime) -> None:
 	db.flush()
 
 
-def launch_node(db: Session, request: NodeCreate) -> Node:
-	_lock_provider(db)
-	now = utcnow()
-	_refresh_launches(db, now)
-	alive = db.query(Node).filter(Node.status.in_(ALIVE_STATUSES)).count()
-	if alive >= MAX_NODES:
-		db.commit()
-		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Node limit reached")
-
+def _create_node(db: Session, request: NodeCreate, now: datetime) -> Node:
 	spec = NODE_SPECIFICATIONS[request.node_type.value]
 	will_fail = random.random() < 0.03
 	delay_minutes = 15 if will_fail else random.uniform(4, 8)
@@ -77,6 +69,19 @@ def launch_node(db: Session, request: NodeCreate) -> Node:
 		total_cost=0.0,
 	)
 	db.add(node)
+	return node
+
+
+def launch_node(db: Session, request: NodeCreate) -> Node:
+	_lock_provider(db)
+	now = utcnow()
+	_refresh_launches(db, now)
+	alive = db.query(Node).filter(Node.status.in_(ALIVE_STATUSES)).count()
+	if alive >= MAX_NODES:
+		db.commit()
+		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Node limit reached")
+
+	node = _create_node(db, request, now)
 	db.commit()
 	db.refresh(node)
 	return node

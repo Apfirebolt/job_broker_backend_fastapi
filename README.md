@@ -1,5 +1,15 @@
 # Anime Lounge API 🐉⚡
 
+## Job Broker Scheduling
+
+The background scheduler checks queued jobs every five seconds. It first places
+jobs on ready nodes with sufficient free GPUs, keeping different teams apart.
+For jobs that still need capacity, it launches the smallest node type that fits.
+Pending launches count toward the ten-live-node limit, and their capacity is
+considered on later ticks to avoid duplicate launches. Jobs remain queued while
+nodes are launching or when the limit is reached, and are reconsidered when
+running jobs finish or nodes become available.
+
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%25-009688?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?style=flat&logo=python&logoColor=white)](https://www.python.org/)
 [![SQLAlchemy](https://img.shields.io/badge/SQLAlchemy-ORM-red?style=flat&logo=sqlalchemy&logoColor=white)](https://www.sqlalchemy.org/)

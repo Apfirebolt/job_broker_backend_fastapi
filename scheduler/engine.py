@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from config.db import SessionLocal
 from cloud import models as cloud_models
 from cloud import services as cloud_services
+from cloud.schema import NodeCreate
 from jobs import models as job_models
 
 IDLE_REAPER_MINUTES = 10
@@ -132,6 +133,40 @@ def _assign_queued_jobs(db: Session, now: datetime) -> None:
         team_active_gpus[job.team] = team_active_gpus.get(job.team, 0) + job.gpus
 
 
+def _launch_for_queued_jobs(db: Session, now: datetime) -> None:
+    queued_jobs = db.query(job_models.Job).filter(job_models.Job.status == "queued").all()
+    queued_jobs.sort(key=lambda job: (
+        PRIORITY_WEIGHT.get(job.priority, 1), _ensure_utc(job.submitted_at), job.id
+    ))
+    alive_nodes = db.query(cloud_models.Node).filter(
+        cloud_models.Node.status.in_(cloud_services.ALIVE_STATUSES)
+    ).all()
+    launching_capacity = [
+        [node.free_gpus, node.assigned_team]
+        for node in alive_nodes if node.status == "launching"
+    ]
+    alive_count = len(alive_nodes)
+
+    for job in queued_jobs:
+        candidates = [capacity for capacity in launching_capacity
+                      if capacity[0] >= job.gpus and capacity[1] in (None, job.team)]
+        if candidates:
+            capacity = min(candidates, key=lambda item: item[0] - job.gpus)
+        else:
+            if alive_count >= cloud_services.MAX_NODES:
+                continue
+            node_type = next((name for name, spec in cloud_models.NODE_SPECIFICATIONS.items()
+                              if spec["gpus"] >= job.gpus), None)
+            if node_type is None:
+                continue
+            node = cloud_services._create_node(db, NodeCreate(node_type=node_type), now)
+            capacity = [node.total_gpus, None]
+            launching_capacity.append(capacity)
+            alive_count += 1
+        capacity[0] -= job.gpus
+        capacity[1] = job.team
+
+
 def _reap_idle_nodes(db: Session, now: datetime) -> None:
     idle_nodes = (
         db.query(cloud_models.Node)
@@ -166,6 +201,8 @@ def broker_tick(now: datetime | None = None) -> None:
         _assign_queued_jobs(db, current_time)
         db.flush()
         _reap_idle_nodes(db, current_time)
+        db.flush()
+        _launch_for_queued_jobs(db, current_time)
         db.commit()
     except Exception:
         db.rollback()
