@@ -1,4 +1,5 @@
 import random
+from math import ceil
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, status
@@ -6,12 +7,22 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from jobs.models import Job, JobStatus
-from .models import NODE_SPECIFICATIONS, Node, NodeStatus
+from .models import NODE_SPECIFICATIONS, Node, NodeStatus, ProviderState
 from .schema import NodeCreate
 
 
 MAX_NODES = 10
 ALIVE_STATUSES = (NodeStatus.LAUNCHING.value, NodeStatus.READY.value, NodeStatus.TERMINATING.value)
+
+
+class CapacityUnavailable(Exception):
+	def __init__(self, retry_after: int):
+		self.retry_after = retry_after
+		super().__init__("Provider capacity is temporarily unavailable")
+
+
+def _start_capacity_burst() -> bool:
+	return random.random() < 0.02
 
 
 def utcnow() -> datetime:
@@ -53,6 +64,18 @@ def _refresh_launches(db: Session, now: datetime) -> None:
 
 
 def _create_node(db: Session, request: NodeCreate, now: datetime) -> Node:
+	provider_state = db.get(ProviderState, 1)
+	if provider_state and provider_state.capacity_unavailable_until:
+		remaining = _elapsed_seconds(now, provider_state.capacity_unavailable_until)
+		if remaining > 0:
+			raise CapacityUnavailable(ceil(remaining))
+	if _start_capacity_burst():
+		if provider_state is None:
+			provider_state = ProviderState(id=1)
+			db.add(provider_state)
+		duration = random.uniform(60, 300)
+		provider_state.capacity_unavailable_until = now + timedelta(seconds=duration)
+		raise CapacityUnavailable(ceil(duration))
 	spec = NODE_SPECIFICATIONS[request.node_type.value]
 	will_fail = random.random() < 0.03
 	delay_minutes = 15 if will_fail else random.uniform(4, 8)
@@ -81,7 +104,15 @@ def launch_node(db: Session, request: NodeCreate) -> Node:
 		db.commit()
 		raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Node limit reached")
 
-	node = _create_node(db, request, now)
+	try:
+		node = _create_node(db, request, now)
+	except CapacityUnavailable as exc:
+		db.commit()
+		raise HTTPException(
+			status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+			detail=str(exc),
+			headers={"Retry-After": str(exc.retry_after)},
+		) from exc
 	db.commit()
 	db.refresh(node)
 	return node

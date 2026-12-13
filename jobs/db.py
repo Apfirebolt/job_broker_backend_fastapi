@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
 from sqlalchemy import desc, asc
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .models import Job, JobPriority, JobStatus
@@ -23,7 +24,7 @@ def create_job(db: Session, job_in: JobCreate) -> Tuple[Job, bool]:
     Create a new job or return existing job if idempotency_key matches.
     Returns: (job, created_flag)
     """
-    if job_in.idempotency_key:
+    if job_in.idempotency_key is not None:
         existing = get_job_by_idempotency_key(db, job_in.idempotency_key)
         if existing:
             return existing, False
@@ -40,7 +41,15 @@ def create_job(db: Session, job_in: JobCreate) -> Tuple[Job, bool]:
         submitted_at=job_in.submitted_at or datetime.now(timezone.utc),
     )
     db.add(job)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if job_in.idempotency_key is not None:
+            existing = get_job_by_idempotency_key(db, job_in.idempotency_key)
+            if existing is not None:
+                return existing, False
+        raise
     db.refresh(job)
     return job, True
 
@@ -108,19 +117,26 @@ def cancel_job(
     If the job was running, updates the assigned node's GPU usage.
     """
     now = current_time or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    was_running = job.status == JobStatus.RUNNING.value
     job.status = JobStatus.CANCELLED.value
     job.finished_at = now
     job.error_message = reason or "Job cancelled by user"
 
     # If the job was running on a node, release node capacity
-    if job.node:
+    if was_running and job.node:
         job.node.used_gpus = max(0, job.node.used_gpus - job.gpus)
         if job.node.used_gpus == 0:
+            job.node.assigned_team = None
             job.node.last_idle_at = now
 
     # Compute GPU-hours and cost for the portion that ran
     if job.started_at:
-        hours = max(0.0, (job.finished_at - job.started_at).total_seconds() / 3600.0)
+        started_at = job.started_at
+        if started_at.tzinfo is None:
+            started_at = started_at.replace(tzinfo=timezone.utc)
+        hours = max(0.0, (now - started_at).total_seconds() / 3600.0)
         job.gpu_hours = job.gpus * hours
 
     db.commit()

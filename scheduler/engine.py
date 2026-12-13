@@ -1,3 +1,5 @@
+import math
+import os
 from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
@@ -7,7 +9,11 @@ from cloud import services as cloud_services
 from cloud.schema import NodeCreate
 from jobs import models as job_models
 
-IDLE_REAPER_MINUTES = 10
+IDLE_REAPER_MINUTES = float(os.getenv("IDLE_REAPER_MINUTES", "10"))
+if not math.isfinite(IDLE_REAPER_MINUTES) or IDLE_REAPER_MINUTES < 0:
+    raise ValueError("IDLE_REAPER_MINUTES must be a non-negative finite number")
+
+PRIORITY_AGING_MINUTES = 30
 
 PRIORITY_WEIGHT = {
     "high": 0,
@@ -38,7 +44,7 @@ def _complete_running_jobs(db: Session, now: datetime) -> None:
             continue
 
         started_at = _ensure_utc(job.started_at)
-        target_minutes = job.actual_minutes or job.estimated_minutes
+        target_minutes = job.actual_minutes if job.actual_minutes is not None else job.estimated_minutes
         elapsed_seconds = (now - started_at).total_seconds()
 
         if elapsed_seconds >= target_minutes * 60:
@@ -61,15 +67,37 @@ def _complete_running_jobs(db: Session, now: datetime) -> None:
                         node.last_idle_at = now
 
 
-def _assign_queued_jobs(db: Session, now: datetime) -> None:
+def _queued_jobs_and_usage(db: Session) -> tuple[list[job_models.Job], dict[str, int]]:
     queued_jobs = (
         db.query(job_models.Job)
         .filter(job_models.Job.status == "queued")
         .all()
     )
+    running_jobs = (
+        db.query(job_models.Job)
+        .filter(job_models.Job.status == "running")
+        .all()
+    )
+    team_active_gpus: dict[str, int] = {}
+    for running_job in running_jobs:
+        team_active_gpus[running_job.team] = team_active_gpus.get(running_job.team, 0) + running_job.gpus
+    return queued_jobs, team_active_gpus
+
+
+def _next_fair_job(queued_jobs: list[job_models.Job], team_active_gpus: dict[str, int], now: datetime) -> job_models.Job:
+    def sort_key(job: job_models.Job):
+        submitted_at = _ensure_utc(job.submitted_at)
+        wait_minutes = max(0.0, (now - submitted_at).total_seconds() / 60)
+        effective_priority = max(0, PRIORITY_WEIGHT.get(job.priority, 1) - int(wait_minutes / PRIORITY_AGING_MINUTES))
+        return effective_priority, team_active_gpus.get(job.team, 0), submitted_at, job.id
+
+    return min(queued_jobs, key=sort_key)
+
+
+def _assign_queued_jobs(db: Session, now: datetime) -> None:
+    queued_jobs, team_active_gpus = _queued_jobs_and_usage(db)
     if not queued_jobs:
         return
-
     ready_nodes = (
         db.query(cloud_models.Node)
         .filter(
@@ -81,26 +109,9 @@ def _assign_queued_jobs(db: Session, now: datetime) -> None:
     if not ready_nodes:
         return
 
-    # Track current active GPUs per team for fair-share ordering
-    running_jobs = (
-        db.query(job_models.Job)
-        .filter(job_models.Job.status == "running")
-        .all()
-    )
-    team_active_gpus: dict[str, int] = {}
-    for rj in running_jobs:
-        team_active_gpus[rj.team] = team_active_gpus.get(rj.team, 0) + rj.gpus
-
-    # Sort queue by: (1) Priority, (2) Team with fewest active GPUs, (3) FIFO submitted_at
-    queued_jobs.sort(
-        key=lambda j: (
-            PRIORITY_WEIGHT.get(j.priority, 1),
-            team_active_gpus.get(j.team, 0),
-            _ensure_utc(j.submitted_at),
-        )
-    )
-
-    for job in queued_jobs:
+    while queued_jobs:
+        job = _next_fair_job(queued_jobs, team_active_gpus, now)
+        queued_jobs.remove(job)
         # Filter nodes that fit GPU count AND satisfy single-team isolation
         candidates = [
             node
@@ -134,10 +145,7 @@ def _assign_queued_jobs(db: Session, now: datetime) -> None:
 
 
 def _launch_for_queued_jobs(db: Session, now: datetime) -> None:
-    queued_jobs = db.query(job_models.Job).filter(job_models.Job.status == "queued").all()
-    queued_jobs.sort(key=lambda job: (
-        PRIORITY_WEIGHT.get(job.priority, 1), _ensure_utc(job.submitted_at), job.id
-    ))
+    queued_jobs, team_active_gpus = _queued_jobs_and_usage(db)
     alive_nodes = db.query(cloud_models.Node).filter(
         cloud_models.Node.status.in_(cloud_services.ALIVE_STATUSES)
     ).all()
@@ -147,7 +155,9 @@ def _launch_for_queued_jobs(db: Session, now: datetime) -> None:
     ]
     alive_count = len(alive_nodes)
 
-    for job in queued_jobs:
+    while queued_jobs:
+        job = _next_fair_job(queued_jobs, team_active_gpus, now)
+        queued_jobs.remove(job)
         candidates = [capacity for capacity in launching_capacity
                       if capacity[0] >= job.gpus and capacity[1] in (None, job.team)]
         if candidates:
@@ -159,12 +169,16 @@ def _launch_for_queued_jobs(db: Session, now: datetime) -> None:
                               if spec["gpus"] >= job.gpus), None)
             if node_type is None:
                 continue
-            node = cloud_services._create_node(db, NodeCreate(node_type=node_type), now)
+            try:
+                node = cloud_services._create_node(db, NodeCreate(node_type=node_type), now)
+            except cloud_services.CapacityUnavailable:
+                break
             capacity = [node.total_gpus, None]
             launching_capacity.append(capacity)
             alive_count += 1
         capacity[0] -= job.gpus
         capacity[1] = job.team
+        team_active_gpus[job.team] = team_active_gpus.get(job.team, 0) + job.gpus
 
 
 def _reap_idle_nodes(db: Session, now: datetime) -> None:
@@ -180,7 +194,7 @@ def _reap_idle_nodes(db: Session, now: datetime) -> None:
 
     for node in idle_nodes:
         last_idle = _ensure_utc(node.last_idle_at)
-        if (now - last_idle).total_seconds() >= IDLE_REAPER_MINUTES * 60:
+        if (now - last_idle).total_seconds() > IDLE_REAPER_MINUTES * 60:
             node.status = "terminated"
             node.terminated_at = now
             node.total_cost = node.price_per_hour * max(

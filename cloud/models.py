@@ -36,6 +36,13 @@ NODE_SPECIFICATIONS = {
 }
 
 
+class ProviderState(Base):
+    __tablename__ = "provider_state"
+
+    id = Column(Integer, primary_key=True)
+    capacity_unavailable_until = Column(DateTime(timezone=True), nullable=True)
+
+
 class Node(Base):
     """
     Represents a cloud compute node managed by the fake cloud provider.

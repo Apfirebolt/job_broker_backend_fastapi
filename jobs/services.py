@@ -2,6 +2,7 @@ from typing import List, Optional, Tuple
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from cloud import services as cloud_services
 from . import db as jobs_db
 from .models import Job, JobPriority, JobStatus
 from .schema import JobCreate
@@ -77,6 +78,7 @@ def cancel_job(db: Session, job_id: str, reason: Optional[str] = None) -> Job:
     Cancel a queued or running job.
     Terminal jobs (succeeded, failed, cancelled) cannot be cancelled.
     """
+    cloud_services._lock_provider(db)
     job = get_job_or_404(db, job_id)
 
     if job.is_terminal:
@@ -97,6 +99,11 @@ def delete_job(db: Session, job_id: str) -> dict:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot delete active job '{job_id}' (status: {job.status}). Cancel it first.",
+        )
+    if job.idempotency_key is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete a job with an idempotency key.",
         )
 
     jobs_db.delete_job(db, job)
