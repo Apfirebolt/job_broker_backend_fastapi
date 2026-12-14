@@ -1,7 +1,15 @@
 from typing import List, Optional
-from fastapi import UploadFile, File, HTTPException
-from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, Query, Response, status
+from datetime import datetime
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy.orm import Session
 
 from config.db import get_db
@@ -23,10 +31,10 @@ def submit_job(
 ):
     """
     Submit a job to the Job Broker.
-    
+
     **Authentication Required**: User must be logged in.
     """
-    job, created = services.submit_job(db, request)
+    job, created = services.submit_job(db, request, current_user)
     if not created:
         response.status_code = status.HTTP_200_OK
     return job
@@ -44,11 +52,12 @@ def list_jobs(
 ):
     """
     List jobs across the system with optional filters.
-    
+
     **Authentication Required**: User must be logged in.
     """
     return services.list_jobs(
         db,
+        current_user=current_user,
         team=team,
         status_filter=status,
         priority_filter=priority,
@@ -68,10 +77,16 @@ def get_job_queue(
     """
     List currently queued jobs awaiting placement on a node.
     Ordered by priority (high > normal > low) and submission time (FIFO).
-    
+
     **Authentication Required**: User must be logged in.
     """
-    return services.get_queue(db, team=team, skip=skip, limit=limit)
+    return services.get_queue(
+        db,
+        current_user=current_user,
+        team=team,
+        skip=skip,
+        limit=limit,
+    )
 
 
 @router.get("/cost-report", response_model=CostReportResponse)
@@ -83,20 +98,23 @@ def get_cost_report(
 ):
     """
     Generate a cost report for a time window.
-    
-    Returns:
-    - Per-team GPU-hours and costs (direct and idle-allocated)
-    - Wait-time percentiles (p50, p95, p99) per team
-    - Total cluster cost and idle cost
-    - Job counts by outcome (succeeded, failed, cancelled)
-    
-    Cost Attribution:
-    - Direct job cost: Charged at node rate * GPU-hours used
-    - Idle node cost: Attributed to assigned team when available
-    
+
     **Authentication Required**: User must be logged in.
     """
-    return services.get_cost_report(db, start_time, end_time)
+    return services.get_cost_report(db, start_time, end_time, current_user)
+
+
+@router.delete("/all", status_code=status.HTTP_200_OK)
+def delete_all_jobs(
+    db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
+):
+    """
+    Delete all job records from the database.
+
+    **Authentication Required**: Admin privileges required.
+    """
+    return services.delete_all_jobs(db, current_user)
 
 
 @router.get("/{job_id}", response_model=JobResponse)
@@ -107,10 +125,10 @@ def get_job_details(
 ):
     """
     Retrieve detailed information for a single job by its ID.
-    
+
     **Authentication Required**: User must be logged in.
     """
-    return services.get_job_or_404(db, job_id)
+    return services.get_job_or_404(db, job_id, current_user)
 
 
 @router.post("/{job_id}/cancel", response_model=JobResponse)
@@ -123,10 +141,10 @@ def cancel_job(
     """
     Cancel a queued or running job.
     If the job was running, releases its GPUs on the node.
-    
+
     **Authentication Required**: User must be logged in.
     """
-    return services.cancel_job(db, job_id, reason=reason)
+    return services.cancel_job(db, job_id, current_user, reason=reason)
 
 
 @router.delete("/{job_id}", status_code=status.HTTP_200_OK)
@@ -138,10 +156,10 @@ def delete_job(
     """
     Delete a completed, failed, or cancelled job record.
     Active jobs must be cancelled before deletion.
-    
+
     **Authentication Required**: User must be logged in.
     """
-    return services.delete_job(db, job_id)
+    return services.delete_job(db, job_id, current_user)
 
 
 @router.post("/replay/trace", status_code=status.HTTP_200_OK)
@@ -171,11 +189,11 @@ async def replay_trace(
         )
 
     try:
-        csv_content = raw_bytes.decode("utf-8-sig")  # Handles standard UTF-8 and Excel BOM
+        csv_content = raw_bytes.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="CSV file must be UTF-8 encoded.",
         ) from exc
 
-    return services.replay_trace(db, csv_content)
+    return services.replay_trace(db, csv_content, current_user)

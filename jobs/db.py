@@ -74,6 +74,12 @@ def list_jobs(
     return query.order_by(desc(Job.submitted_at)).offset(skip).limit(limit).all()
 
 
+def delete_all_jobs(db: Session) -> None:
+    """Permanently delete all job records from the database."""
+    db.query(Job).delete()
+    db.commit()
+
+
 def list_queue(
     db: Session,
     team: Optional[str] = None,
