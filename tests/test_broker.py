@@ -16,6 +16,8 @@ from cloud import services as cloud_services
 from cloud.models import Node
 from cloud.router import router as cloud_router
 from config.db import Base, get_db
+from auth.jwt import get_current_user
+from auth.schema import TokenData
 from jobs.models import Job
 from jobs import db as jobs_db
 from jobs.router import router as jobs_router
@@ -37,7 +39,11 @@ def broker(monkeypatch):
         with session_factory() as session:
             yield session
 
+    def mock_current_user():
+        return TokenData(email="test@example.com", id=1)
+
     app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_current_user] = mock_current_user
     now = datetime(2025, 3, 3, tzinfo=timezone.utc)
     monkeypatch.setattr(cloud_services, "utcnow", lambda: now)
     monkeypatch.setattr(cloud_services, "_start_capacity_burst", lambda: False)

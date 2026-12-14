@@ -1,6 +1,7 @@
 import math
 import os
 from datetime import datetime, timezone
+from typing import Optional
 from sqlalchemy.orm import Session
 
 from config.db import SessionLocal
@@ -202,7 +203,7 @@ def _reap_idle_nodes(db: Session, now: datetime) -> None:
             ) / 3600.0
 
 
-def broker_tick(now: datetime | None = None) -> None:
+def broker_tick(now: Optional[datetime] = None) -> None:
     """Runs one complete scheduling and node reconciliation pass."""
     current_time = _ensure_utc(now or datetime.now(timezone.utc))
     db = SessionLocal()

@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Optional
 
 from pydantic import BaseModel, ConfigDict
 
@@ -21,9 +22,9 @@ class NodeResponse(BaseModel):
 	price_per_hour: float
 	is_interruptible: bool
 	status: NodeStatus
-	assigned_team: str | None
+	assigned_team: Optional[str]
 	launched_at: datetime
-	ready_at: datetime | None
-	terminated_at: datetime | None
-	last_idle_at: datetime | None
+	ready_at: Optional[datetime]
+	terminated_at: Optional[datetime]
+	last_idle_at: Optional[datetime]
 	total_cost: float
