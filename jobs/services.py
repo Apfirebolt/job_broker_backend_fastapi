@@ -12,6 +12,15 @@ from .schema import JobCreate, CostReportResponse, CostReportItem
 
 
 VALID_GPUS = {1, 2, 4, 8}
+REQUIRED_CSV_COLUMNS = {
+    "submitted_at",
+    "team",
+    "gpus",
+    "estimated_minutes",
+    "actual_minutes",
+    "priority",
+    "outcome",
+}
 
 
 def submit_job(db: Session, job_in: JobCreate) -> Tuple[Job, bool]:
@@ -241,70 +250,68 @@ def get_cost_report(
     )
 
 
-def replay_trace(db: Session, csv_file_path: str) -> dict:
+def replay_trace(db: Session, csv_content: str) -> dict:
     """
-    Replay a trace CSV file by submitting jobs.
-    
+    Parse uploaded CSV text and submit jobs into the broker.
+
     CSV format: submitted_at, team, gpus, estimated_minutes, actual_minutes, priority, outcome
-    
-    Returns statistics about the replay.
     """
-    import csv
-    
     jobs_created = 0
     jobs_failed = 0
-    teams = set()
-    
-    # Read and submit jobs from CSV
-    with open(csv_file_path, 'r') as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            try:
-                # Parse CSV fields
-                submitted_at = datetime.fromisoformat(row['submitted_at'].replace('Z', '+00:00'))
-                team = row['team'].strip()
-                gpus = int(row['gpus'])
-                estimated_minutes = float(row['estimated_minutes'])
-                actual_minutes = float(row['actual_minutes']) if row['actual_minutes'] else None
-                priority = row['priority'].strip()
-                outcome = row['outcome'].strip()
-                
-                # Validate GPU count
-                if gpus not in VALID_GPUS:
-                    jobs_failed += 1
-                    continue
-                
-                # Validate duration
-                if estimated_minutes <= 0:
-                    jobs_failed += 1
-                    continue
-                
-                teams.add(team)
-                
-                # Create job with idempotency key based on submitted_at and team to ensure uniqueness
-                idempotency_key = f"trace-{submitted_at.isoformat()}-{team}-{gpus}"
-                
-                job_in = JobCreate(
-                    team=team,
-                    gpus=gpus,
-                    estimated_minutes=estimated_minutes,
-                    priority=priority,
-                    actual_minutes=actual_minutes,
-                    outcome=outcome,
-                    submitted_at=submitted_at,
-                    idempotency_key=idempotency_key
-                )
-                
-                job, created = jobs_db.create_job(db, job_in)
-                if created:
-                    jobs_created += 1
-                
-            except Exception as e:
+    teams: set[str] = set()
+
+    reader = csv.DictReader(io.StringIO(csv_content))
+
+    if not reader.fieldnames or not REQUIRED_CSV_COLUMNS.issubset(
+        {col.strip() for col in reader.fieldnames}
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"CSV missing required headers: {', '.join(sorted(REQUIRED_CSV_COLUMNS))}",
+        )
+
+    for row in reader:
+        try:
+            submitted_at = datetime.fromisoformat(
+                row["submitted_at"].strip().replace("Z", "+00:00")
+            )
+            team = row["team"].strip()
+            gpus = int(row["gpus"].strip())
+            estimated_minutes = float(row["estimated_minutes"].strip())
+            actual_raw = (row.get("actual_minutes") or "").strip()
+            actual_minutes = float(actual_raw) if actual_raw else None
+            priority = row["priority"].strip()
+            outcome = (row.get("outcome") or "").strip()
+
+            if not team or gpus not in VALID_GPUS or estimated_minutes <= 0:
                 jobs_failed += 1
-    
+                continue
+
+            teams.add(team)
+
+            idempotency_key = f"trace-{submitted_at.isoformat()}-{team}-{gpus}"
+
+            job_in = JobCreate(
+                team=team,
+                gpus=gpus,
+                estimated_minutes=estimated_minutes,
+                priority=priority,
+                actual_minutes=actual_minutes,
+                outcome=outcome,
+                submitted_at=submitted_at,
+                idempotency_key=idempotency_key,
+            )
+
+            job, created = jobs_db.create_job(db, job_in)
+            if created:
+                jobs_created += 1
+
+        except Exception:
+            jobs_failed += 1
+
     return {
         "jobs_submitted": jobs_created,
         "jobs_failed": jobs_failed,
         "unique_teams": len(teams),
-        "teams": sorted(list(teams))
+        "teams": sorted(teams),
     }

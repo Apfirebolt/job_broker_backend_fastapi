@@ -1,4 +1,5 @@
 from typing import List, Optional
+from fastapi import UploadFile, File, HTTPException
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
@@ -144,16 +145,37 @@ def delete_job(
 
 
 @router.post("/replay/trace", status_code=status.HTTP_200_OK)
-def replay_trace(
-    csv_path: str = Query("data/trace.csv", description="Path to trace CSV file"),
+async def replay_trace(
+    file: UploadFile = File(..., description="Trace CSV file to upload and replay"),
     db: Session = Depends(get_db),
     current_user: TokenData = Depends(get_current_user),
 ):
     """
-    Replay a trace CSV file by submitting jobs and running scheduler.
-    
+    Upload and replay a trace CSV file by submitting jobs.
+
     CSV format: submitted_at, team, gpus, estimated_minutes, actual_minutes, priority, outcome
-    
+
     **Authentication Required**: User must be logged in.
     """
-    return services.replay_trace(db, csv_path)
+    if file.filename and not file.filename.lower().endswith(".csv"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only .csv files are supported.",
+        )
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded CSV file is empty.",
+        )
+
+    try:
+        csv_content = raw_bytes.decode("utf-8-sig")  # Handles standard UTF-8 and Excel BOM
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CSV file must be UTF-8 encoded.",
+        ) from exc
+
+    return services.replay_trace(db, csv_content)
