@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
 from config.db import get_db
+from auth.jwt import get_current_user
+from auth.schema import TokenData
 from . import services
 from .models import JobPriority, JobStatus
 from .schema import JobCreate, JobResponse, JobSummary, CostReportResponse
@@ -16,9 +18,12 @@ def submit_job(
     request: JobCreate,
     response: Response,
     db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
 ):
     """
     Submit a job to the Job Broker.
+    
+    **Authentication Required**: User must be logged in.
     """
     job, created = services.submit_job(db, request)
     if not created:
@@ -34,8 +39,13 @@ def list_jobs(
     skip: int = Query(0, ge=0, description="Pagination offset"),
     limit: int = Query(100, ge=1, le=500, description="Pagination limit"),
     db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
 ):
-    """List jobs across the system with optional filters."""
+    """
+    List jobs across the system with optional filters.
+    
+    **Authentication Required**: User must be logged in.
+    """
     return services.list_jobs(
         db,
         team=team,
@@ -52,10 +62,13 @@ def get_job_queue(
     skip: int = Query(0, ge=0, description="Pagination offset"),
     limit: int = Query(100, ge=1, le=500, description="Pagination limit"),
     db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
 ):
     """
     List currently queued jobs awaiting placement on a node.
     Ordered by priority (high > normal > low) and submission time (FIFO).
+    
+    **Authentication Required**: User must be logged in.
     """
     return services.get_queue(db, team=team, skip=skip, limit=limit)
 
@@ -65,6 +78,7 @@ def get_cost_report(
     start_time: datetime = Query(..., description="Cost report start time (UTC)"),
     end_time: datetime = Query(..., description="Cost report end time (UTC)"),
     db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
 ):
     """
     Generate a cost report for a time window.
@@ -78,13 +92,23 @@ def get_cost_report(
     Cost Attribution:
     - Direct job cost: Charged at node rate * GPU-hours used
     - Idle node cost: Attributed to assigned team when available
+    
+    **Authentication Required**: User must be logged in.
     """
     return services.get_cost_report(db, start_time, end_time)
 
 
 @router.get("/{job_id}", response_model=JobResponse)
-def get_job_details(job_id: str, db: Session = Depends(get_db)):
-    """Retrieve detailed information for a single job by its ID."""
+def get_job_details(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
+):
+    """
+    Retrieve detailed information for a single job by its ID.
+    
+    **Authentication Required**: User must be logged in.
+    """
     return services.get_job_or_404(db, job_id)
 
 
@@ -93,18 +117,27 @@ def cancel_job(
     job_id: str,
     reason: Optional[str] = Query(None, description="Optional cancellation reason"),
     db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
 ):
     """
     Cancel a queued or running job.
     If the job was running, releases its GPUs on the node.
+    
+    **Authentication Required**: User must be logged in.
     """
     return services.cancel_job(db, job_id, reason=reason)
 
 
 @router.delete("/{job_id}", status_code=status.HTTP_200_OK)
-def delete_job(job_id: str, db: Session = Depends(get_db)):
+def delete_job(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
+):
     """
     Delete a completed, failed, or cancelled job record.
     Active jobs must be cancelled before deletion.
+    
+    **Authentication Required**: User must be logged in.
     """
     return services.delete_job(db, job_id)
