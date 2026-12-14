@@ -20,8 +20,7 @@ origins = [
     "http://localhost:3000",
     "http://localhost:5173",
     "http://localhost:8080",
-    "https://job-broker-client-vue-apfirebolts-projects.vercel.app",
-    "https://job-broker-client-vue.vercel.app/",
+    "https://job-broker-client-vue.vercel.app",
     "https://scheduler.codewalk.in"
 ]
 
