@@ -78,7 +78,8 @@ def _create_node(db: Session, request: NodeCreate, now: datetime) -> Node:
 		raise CapacityUnavailable(ceil(duration))
 	spec = NODE_SPECIFICATIONS[request.node_type.value]
 	will_fail = random.random() < 0.03
-	delay_minutes = 15 if will_fail else random.uniform(4, 8)
+	# delay_minutes = 15 if will_fail else random.uniform(1, 2)
+	delay_minutes = 0.1
 	node = Node(
 		node_type=request.node_type.value,
 		total_gpus=spec["gpus"],
@@ -87,7 +88,7 @@ def _create_node(db: Session, request: NodeCreate, now: datetime) -> Node:
 		is_interruptible=request.is_interruptible,
 		status=NodeStatus.LAUNCHING.value,
 		launched_at=now,
-		launch_transition_at=now + timedelta(minutes=delay_minutes),
+		launch_transition_at=now + timedelta(minutes=0),
 		launch_will_fail=will_fail,
 		total_cost=0.0,
 	)

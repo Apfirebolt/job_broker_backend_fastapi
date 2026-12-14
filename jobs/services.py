@@ -120,17 +120,6 @@ def get_cost_report(
 ) -> CostReportResponse:
     """
     Generate a cost report for a time window.
-    
-    Includes:
-    - Per-team GPU-hours and costs
-    - Idle node cost attribution
-    - Wait-time percentiles
-    - Total cluster cost
-    
-    Cost Attribution Policy:
-    - Direct job cost: Charged at node.price_per_hour * gpu_hours
-    - Idle node cost: Attributed to the assigned team (if any) pro-rata by duration
-      If a node has no assigned team, idle cost is counted as cluster overhead
     """
     # Ensure UTC timezone
     if start_time.tzinfo is None:

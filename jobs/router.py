@@ -60,6 +60,28 @@ def get_job_queue(
     return services.get_queue(db, team=team, skip=skip, limit=limit)
 
 
+@router.get("/cost-report", response_model=CostReportResponse)
+def get_cost_report(
+    start_time: datetime = Query(..., description="Cost report start time (UTC)"),
+    end_time: datetime = Query(..., description="Cost report end time (UTC)"),
+    db: Session = Depends(get_db),
+):
+    """
+    Generate a cost report for a time window.
+    
+    Returns:
+    - Per-team GPU-hours and costs (direct and idle-allocated)
+    - Wait-time percentiles (p50, p95, p99) per team
+    - Total cluster cost and idle cost
+    - Job counts by outcome (succeeded, failed, cancelled)
+    
+    Cost Attribution:
+    - Direct job cost: Charged at node rate * GPU-hours used
+    - Idle node cost: Attributed to assigned team when available
+    """
+    return services.get_cost_report(db, start_time, end_time)
+
+
 @router.get("/{job_id}", response_model=JobResponse)
 def get_job_details(job_id: str, db: Session = Depends(get_db)):
     """Retrieve detailed information for a single job by its ID."""
@@ -86,15 +108,3 @@ def delete_job(job_id: str, db: Session = Depends(get_db)):
     Active jobs must be cancelled before deletion.
     """
     return services.delete_job(db, job_id)
-
-
-@router.get("/cost-report", response_model=CostReportResponse)
-def get_cost_report(
-    start_time: datetime = Query(..., description="Cost report start time (UTC)"),
-    end_time: datetime = Query(..., description="Cost report end time (UTC)"),
-    db: Session = Depends(get_db),
-):
-    """
-    Generate a cost report for a time window.
-    """
-    return services.get_cost_report(db, start_time, end_time)
