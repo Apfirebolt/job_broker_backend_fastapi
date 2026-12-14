@@ -1,5 +1,5 @@
 from typing import List, Optional, Tuple
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -239,3 +239,72 @@ def get_cost_report(
         total_idle_cost=round(total_idle_cost, 4),
         teams=report_items,
     )
+
+
+def replay_trace(db: Session, csv_file_path: str) -> dict:
+    """
+    Replay a trace CSV file by submitting jobs.
+    
+    CSV format: submitted_at, team, gpus, estimated_minutes, actual_minutes, priority, outcome
+    
+    Returns statistics about the replay.
+    """
+    import csv
+    
+    jobs_created = 0
+    jobs_failed = 0
+    teams = set()
+    
+    # Read and submit jobs from CSV
+    with open(csv_file_path, 'r') as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            try:
+                # Parse CSV fields
+                submitted_at = datetime.fromisoformat(row['submitted_at'].replace('Z', '+00:00'))
+                team = row['team'].strip()
+                gpus = int(row['gpus'])
+                estimated_minutes = float(row['estimated_minutes'])
+                actual_minutes = float(row['actual_minutes']) if row['actual_minutes'] else None
+                priority = row['priority'].strip()
+                outcome = row['outcome'].strip()
+                
+                # Validate GPU count
+                if gpus not in VALID_GPUS:
+                    jobs_failed += 1
+                    continue
+                
+                # Validate duration
+                if estimated_minutes <= 0:
+                    jobs_failed += 1
+                    continue
+                
+                teams.add(team)
+                
+                # Create job with idempotency key based on submitted_at and team to ensure uniqueness
+                idempotency_key = f"trace-{submitted_at.isoformat()}-{team}-{gpus}"
+                
+                job_in = JobCreate(
+                    team=team,
+                    gpus=gpus,
+                    estimated_minutes=estimated_minutes,
+                    priority=priority,
+                    actual_minutes=actual_minutes,
+                    outcome=outcome,
+                    submitted_at=submitted_at,
+                    idempotency_key=idempotency_key
+                )
+                
+                job, created = jobs_db.create_job(db, job_in)
+                if created:
+                    jobs_created += 1
+                
+            except Exception as e:
+                jobs_failed += 1
+    
+    return {
+        "jobs_submitted": jobs_created,
+        "jobs_failed": jobs_failed,
+        "unique_teams": len(teams),
+        "teams": sorted(list(teams))
+    }

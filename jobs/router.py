@@ -141,3 +141,19 @@ def delete_job(
     **Authentication Required**: User must be logged in.
     """
     return services.delete_job(db, job_id)
+
+
+@router.post("/replay/trace", status_code=status.HTTP_200_OK)
+def replay_trace(
+    csv_path: str = Query("data/trace.csv", description="Path to trace CSV file"),
+    db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
+):
+    """
+    Replay a trace CSV file by submitting jobs and running scheduler.
+    
+    CSV format: submitted_at, team, gpus, estimated_minutes, actual_minutes, priority, outcome
+    
+    **Authentication Required**: User must be logged in.
+    """
+    return services.replay_trace(db, csv_path)
