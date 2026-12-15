@@ -7,7 +7,7 @@ from scheduler.engine import broker_tick
 
 logger = logging.getLogger("job_broker.scheduler")
 
-TICK_INTERVAL_SECONDS = 5
+TICK_INTERVAL_SECONDS = 1  # Set to 1 second for testing/development (default: 5)
 
 
 async def _background_loop() -> None:

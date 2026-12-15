@@ -112,7 +112,7 @@ def _create_node(db: Session, request: NodeCreate, now: datetime) -> Node:
     spec = NODE_SPECIFICATIONS[request.node_type.value]
     will_fail = random.random() < 0.03
     # delay_minutes = 15 if will_fail else random.uniform(1, 2)
-    delay_minutes = 0.1
+    delay_minutes = 1/60  # 1 second for testing (production: 1-2 minutes)
     node = Node(
         node_type=request.node_type.value,
         total_gpus=spec["gpus"],
@@ -121,7 +121,7 @@ def _create_node(db: Session, request: NodeCreate, now: datetime) -> Node:
         is_interruptible=request.is_interruptible,
         status=NodeStatus.LAUNCHING.value,
         launched_at=now,
-        launch_transition_at=now + timedelta(minutes=0),
+        launch_transition_at=now + timedelta(minutes=delay_minutes),
         launch_will_fail=will_fail,
         total_cost=0.0,
     )
@@ -173,12 +173,6 @@ def list_nodes(db: Session, current_user: Optional[TokenData]) -> list[Node]:
     _refresh_launches(db, utcnow())
 
     stmt = select(Node).order_by(Node.launched_at, Node.id)
-    if not _is_admin(user):
-        user_team = getattr(user, "team", None)
-        if user_team:
-            stmt = stmt.where(or_(Node.assigned_team == user_team, Node.assigned_team.is_(None)))
-        else:
-            stmt = stmt.where(Node.assigned_team.is_(None))
 
     nodes = db.scalars(stmt).all()
     db.commit()

@@ -196,4 +196,20 @@ async def replay_trace(
             detail="CSV file must be UTF-8 encoded.",
         ) from exc
 
+
+@router.post("/scheduler/tick", status_code=status.HTTP_200_OK)
+def trigger_scheduler_tick(
+    db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
+):
+    """
+    Manually trigger one scheduler tick to process queued jobs and launch nodes.
+    Useful for testing. Normal operation: scheduler runs automatically every 1 second.
+
+    **Authentication Required**: User must be logged in.
+    """
+    from scheduler.engine import broker_tick
+    broker_tick()
+    return {"message": "Scheduler tick completed"}
+
     return services.replay_trace(db, csv_content, current_user)
