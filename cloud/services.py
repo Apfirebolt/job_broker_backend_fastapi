@@ -239,3 +239,42 @@ def terminate_node(
     db.commit()
     db.refresh(node)
     return node
+
+def delete_all_nodes(
+    db: Session,
+    current_user: Optional[TokenData],
+) -> None:
+    """Delete all nodes and jobs - acts as a reset button."""
+    user = _require_authenticated(current_user)
+    _lock_provider(db)
+    now = utcnow()
+    _refresh_launches(db, now)
+
+    # First delete all jobs (they may have foreign key references to nodes)
+    db.query(Job).delete()
+    
+    # Then delete all nodes
+    stmt = select(Node).with_for_update()
+    nodes = db.scalars(stmt).all()
+    for node in nodes:
+        db.delete(node)
+
+    db.commit()
+
+
+def delete_terminated_nodes(
+    db: Session,
+    current_user: Optional[TokenData],
+) -> None:
+    """Delete all terminated nodes."""
+    user = _require_authenticated(current_user)
+    _lock_provider(db)
+    now = utcnow()
+    _refresh_launches(db, now)
+
+    stmt = select(Node).where(Node.status.in_((NodeStatus.TERMINATED.value, NodeStatus.FAILED.value))).with_for_update()
+    nodes = db.scalars(stmt).all()
+    for node in nodes:
+        db.delete(node)
+
+    db.commit()

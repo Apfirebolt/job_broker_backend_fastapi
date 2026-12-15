@@ -46,6 +46,30 @@ def get_node(
     return services.get_node(db, node_id, current_user)
 
 
+@router.delete("/all", status_code=status.HTTP_204_NO_CONTENT)
+def delete_all_nodes(
+    db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
+):
+    """
+    Terminate all compute nodes and jobs (reset button).
+    """
+    services.delete_all_nodes(db, current_user)
+    return None
+
+
+@router.delete("/terminated", status_code=status.HTTP_204_NO_CONTENT)
+def delete_terminated_nodes(
+    db: Session = Depends(get_db),
+    current_user: TokenData = Depends(get_current_user),
+):
+    """
+    Delete all terminated compute nodes.
+    """
+    services.delete_terminated_nodes(db, current_user)
+    return None
+
+
 @router.delete("/{node_id}", response_model=NodeResponse)
 def terminate_node(
     node_id: str,

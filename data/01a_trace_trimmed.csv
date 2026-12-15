@@ -1,0 +1,9 @@
+submitted_at,team,gpus,estimated_minutes,actual_minutes,priority,outcome
+2025-03-03T01:57:00Z,vision,1,15,8,normal,succeeded
+2025-03-03T02:08:00Z,speech,4,60,156,normal,succeeded
+2025-03-03T02:22:00Z,vision,1,45,27,low,succeeded
+2025-03-03T02:39:00Z,speech,8,60,103,normal,succeeded
+2025-03-03T02:43:00Z,vision,4,90,52,low,succeeded
+2025-03-03T03:06:00Z,speech,4,60,46,normal,succeeded
+2025-03-03T03:25:00Z,vision,1,30,30,normal,succeeded
+2025-03-03T03:39:00Z,vision,1,120,293,low,succeeded

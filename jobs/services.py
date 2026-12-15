@@ -338,8 +338,6 @@ def replay_trace(
     Parse uploaded CSV text and submit jobs into the broker.
     """
     user = _require_authenticated(current_user)
-    is_admin = _is_admin(user)
-    user_team = getattr(user, "team", None)
 
     jobs_created = 0
     jobs_failed = 0
@@ -367,12 +365,6 @@ def replay_trace(
             actual_minutes = float(actual_raw) if actual_raw else None
             priority = row["priority"].strip()
             outcome = (row.get("outcome") or "").strip()
-
-            if not is_admin and team != user_team:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail=f"Trace contains jobs for unauthorized team '{team}'.",
-                )
 
             if not team or gpus not in VALID_GPUS or estimated_minutes <= 0:
                 jobs_failed += 1
