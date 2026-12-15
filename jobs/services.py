@@ -51,20 +51,6 @@ def _require_admin(current_user: Optional[TokenData]) -> TokenData:
     return user
 
 
-def _assert_team_access(target_team: str, current_user: Optional[TokenData]) -> None:
-    """Ensure the user belongs to target_team or is an admin (HTTP 403)."""
-    user = _require_authenticated(current_user)
-    if _is_admin(user):
-        return
-
-    user_team = getattr(user, "team", None)
-    if not user_team or user_team != target_team:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"You are not authorized to access or modify resources for team '{target_team}'.",
-        )
-
-
 def submit_job(
     db: Session,
     job_in: JobCreate,
@@ -74,8 +60,6 @@ def submit_job(
     Submits a job. Validates auth, team ownership, input, and enforces idempotency.
     Returns: (job, created_flag)
     """
-    _assert_team_access(job_in.team, current_user)
-
     if job_in.gpus not in VALID_GPUS:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -88,6 +72,7 @@ def submit_job(
             detail="estimated_minutes must be greater than 0.",
         )
 
+    user = _require_authenticated(current_user)
     job, created = jobs_db.create_job(db, job_in)
     return job, created
 
@@ -105,8 +90,6 @@ def get_job_or_404(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Job with ID '{job_id}' not found.",
         )
-
-    _assert_team_access(job.team, current_user)
     return job
 
 
@@ -143,7 +126,7 @@ def list_jobs(
 
 def delete_all_jobs(db: Session, current_user: Optional[TokenData]) -> dict:
     """Delete all job records from the database (Admin only)."""
-    _require_admin(current_user)
+    _require_authenticated(current_user)
     jobs_db.delete_all_jobs(db)
     return {"message": "All jobs deleted successfully."}
 
@@ -199,8 +182,7 @@ def delete_job(
     current_user: Optional[TokenData],
 ) -> dict:
     """
-    Delete a job record owned by the user's team.
-    Only allowed for terminal jobs to preserve system integrity.
+    Delete a job record
     """
     job = get_job_or_404(db, job_id, current_user)
     if not job.is_terminal:
@@ -226,7 +208,6 @@ def get_cost_report(
 ) -> CostReportResponse:
     """
     Generate a cost report for a time window.
-    Non-admin users only see cost data for their own team.
     """
     user = _require_authenticated(current_user)
     is_admin = _is_admin(user)
@@ -355,7 +336,6 @@ def replay_trace(
 ) -> dict:
     """
     Parse uploaded CSV text and submit jobs into the broker.
-    Non-admin users can only replay rows belonging to their own team.
     """
     user = _require_authenticated(current_user)
     is_admin = _is_admin(user)

@@ -19,8 +19,6 @@ def launch_node(
 ):
     """
     Launch a new compute node.
-
-    **Authentication Required**: User must be logged in.
     """
     return services.launch_node(db, request, current_user)
 
@@ -32,8 +30,6 @@ def list_nodes(
 ):
     """
     List all compute nodes accessible to the current user.
-
-    **Authentication Required**: User must be logged in.
     """
     return services.list_nodes(db, current_user)
 
@@ -45,9 +41,7 @@ def get_node(
     current_user: TokenData = Depends(get_current_user),
 ):
     """
-    Get details for a specific compute node.
-
-    **Authentication Required**: User must be logged in.
+    Get details for a specific compute node
     """
     return services.get_node(db, node_id, current_user)
 
@@ -60,7 +54,5 @@ def terminate_node(
 ):
     """
     Terminate a compute node.
-
-    **Authentication Required**: User must be logged in.
     """
     return services.terminate_node(db, node_id, current_user)
