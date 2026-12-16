@@ -34,14 +34,8 @@ def _require_authenticated(current_user: Optional[TokenData]) -> TokenData:
     return current_user
 
 
-def _is_admin(user: TokenData) -> bool:
-    return bool(getattr(user, "is_admin", False))
-
-
 def _assert_node_access(node: Node, current_user: TokenData) -> None:
     """Ensure user is admin or node is unassigned / belongs to user's team (HTTP 403)."""
-    if _is_admin(current_user):
-        return
 
     if node.assigned_team is None:
         return
@@ -134,16 +128,6 @@ def launch_node(
     request: NodeCreate,
     current_user: Optional[TokenData],
 ) -> Node:
-    user = _require_authenticated(current_user)
-
-    requested_team = getattr(request, "assigned_team", None)
-    if requested_team and not _is_admin(user):
-        user_team = getattr(user, "team", None)
-        if not user_team or requested_team != user_team:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"You are not authorized to provision nodes for team '{requested_team}'.",
-            )
 
     _lock_provider(db)
     now = utcnow()

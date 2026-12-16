@@ -36,30 +36,18 @@ def _require_authenticated(current_user: Optional[TokenData]) -> TokenData:
     return current_user
 
 
-def _is_admin(user: TokenData) -> bool:
-    return bool(getattr(user, "is_admin", False))
-
-
-def _require_admin(current_user: Optional[TokenData]) -> TokenData:
-    """Ensure the authenticated user has admin privileges (HTTP 403)."""
-    user = _require_authenticated(current_user)
-    if not _is_admin(user):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin privileges are required for this action.",
-        )
-    return user
-
-
 def submit_job(
     db: Session,
     job_in: JobCreate,
     current_user: Optional[TokenData],
 ) -> Tuple[Job, bool]:
     """
-    Submits a job. Validates auth, team ownership, input, and enforces idempotency.
+    Submits a job. Validates auth, input, and enforces idempotency:
+    Submitting the same client-supplied key twice does not create two jobs.
     Returns: (job, created_flag)
     """
+    _require_authenticated(current_user)
+
     if job_in.gpus not in VALID_GPUS:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -72,7 +60,6 @@ def submit_job(
             detail="estimated_minutes must be greater than 0.",
         )
 
-    user = _require_authenticated(current_user)
     job, created = jobs_db.create_job(db, job_in)
     return job, created
 
@@ -82,7 +69,7 @@ def get_job_or_404(
     job_id: str,
     current_user: Optional[TokenData],
 ) -> Job:
-    """Retrieve job by ID, verify team access, or raise HTTP 401/403/404."""
+    """Retrieve job by ID or raise HTTP 401/404."""
     _require_authenticated(current_user)
     job = jobs_db.get_job_by_id(db, job_id)
     if not job:
@@ -102,17 +89,8 @@ def list_jobs(
     skip: int = 0,
     limit: int = 100,
 ) -> List[Job]:
-    """List jobs with pagination and optional filters scoped by user permissions."""
-    user = _require_authenticated(current_user)
-
-    if not _is_admin(user):
-        user_team = getattr(user, "team", None)
-        if team and team != user_team:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"You are not authorized to view jobs for team '{team}'.",
-            )
-        team = user_team
+    """List jobs with pagination and optional filters."""
+    _require_authenticated(current_user)
 
     return jobs_db.list_jobs(
         db,
@@ -125,7 +103,7 @@ def list_jobs(
 
 
 def delete_all_jobs(db: Session, current_user: Optional[TokenData]) -> dict:
-    """Delete all job records from the database (Admin only)."""
+    """Delete all job records from the database."""
     _require_authenticated(current_user)
     jobs_db.delete_all_jobs(db)
     return {"message": "All jobs deleted successfully."}
@@ -139,16 +117,7 @@ def get_queue(
     limit: int = 100,
 ) -> List[Job]:
     """Get active queued jobs ordered by priority and submission time."""
-    user = _require_authenticated(current_user)
-
-    if not _is_admin(user):
-        user_team = getattr(user, "team", None)
-        if team and team != user_team:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"You are not authorized to view queue items for team '{team}'.",
-            )
-        team = user_team
+    _require_authenticated(current_user)
 
     return jobs_db.list_queue(db, team=team, skip=skip, limit=limit)
 
@@ -160,7 +129,7 @@ def cancel_job(
     reason: Optional[str] = None,
 ) -> Job:
     """
-    Cancel a queued or running job owned by the user's team (or any team for admins).
+    Cancel a queued or running job.
     Terminal jobs (succeeded, failed, cancelled) cannot be cancelled.
     """
     _require_authenticated(current_user)
@@ -182,7 +151,7 @@ def delete_job(
     current_user: Optional[TokenData],
 ) -> dict:
     """
-    Delete a job record
+    Delete a job record. Only allowed for terminal jobs to preserve system integrity.
     """
     job = get_job_or_404(db, job_id, current_user)
     if not job.is_terminal:
@@ -209,32 +178,24 @@ def get_cost_report(
     """
     Generate a cost report for a time window.
     """
-    user = _require_authenticated(current_user)
-    is_admin = _is_admin(user)
-    user_team = getattr(user, "team", None)
+    _require_authenticated(current_user)
 
     if start_time.tzinfo is None:
         start_time = start_time.replace(tzinfo=timezone.utc)
     if end_time.tzinfo is None:
         end_time = end_time.replace(tzinfo=timezone.utc)
 
-    jobs_query = db.query(Job).filter(
+    completed_jobs = db.query(Job).filter(
         Job.finished_at.isnot(None),
         Job.finished_at >= start_time,
         Job.finished_at <= end_time,
-    )
-    nodes_query = db.query(Node).filter(
+    ).all()
+
+    nodes_in_window = db.query(Node).filter(
         Node.terminated_at.isnot(None),
         Node.terminated_at >= start_time,
         Node.terminated_at <= end_time,
-    )
-
-    if not is_admin:
-        jobs_query = jobs_query.filter(Job.team == user_team)
-        nodes_query = nodes_query.filter(Node.assigned_team == user_team)
-
-    completed_jobs = jobs_query.all()
-    nodes_in_window = nodes_query.all()
+    ).all()
 
     team_data: dict[str, dict] = {}
 
@@ -337,7 +298,7 @@ def replay_trace(
     """
     Parse uploaded CSV text and submit jobs into the broker.
     """
-    user = _require_authenticated(current_user)
+    _require_authenticated(current_user)
 
     jobs_created = 0
     jobs_failed = 0

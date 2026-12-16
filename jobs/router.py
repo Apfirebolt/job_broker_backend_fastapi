@@ -31,8 +31,6 @@ def submit_job(
 ):
     """
     Submit a job to the Job Broker.
-
-    **Authentication Required**: User must be logged in.
     """
     job, created = services.submit_job(db, request, current_user)
     if not created:
@@ -52,8 +50,6 @@ def list_jobs(
 ):
     """
     List jobs across the system with optional filters.
-
-    **Authentication Required**: User must be logged in.
     """
     return services.list_jobs(
         db,
@@ -77,8 +73,6 @@ def get_job_queue(
     """
     List currently queued jobs awaiting placement on a node.
     Ordered by priority (high > normal > low) and submission time (FIFO).
-
-    **Authentication Required**: User must be logged in.
     """
     return services.get_queue(
         db,
@@ -111,8 +105,6 @@ def delete_all_jobs(
 ):
     """
     Delete all job records from the database.
-
-    **Authentication Required**: Admin privileges required.
     """
     return services.delete_all_jobs(db, current_user)
 
@@ -141,8 +133,6 @@ def cancel_job(
     """
     Cancel a queued or running job.
     If the job was running, releases its GPUs on the node.
-
-    **Authentication Required**: User must be logged in.
     """
     return services.cancel_job(db, job_id, current_user, reason=reason)
 
@@ -172,8 +162,6 @@ async def replay_trace(
     Upload and replay a trace CSV file by submitting jobs.
 
     CSV format: submitted_at, team, gpus, estimated_minutes, actual_minutes, priority, outcome
-
-    **Authentication Required**: User must be logged in.
     """
     if file.filename and not file.filename.lower().endswith(".csv"):
         raise HTTPException(
@@ -195,6 +183,7 @@ async def replay_trace(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="CSV file must be UTF-8 encoded.",
         ) from exc
+    return services.replay_trace(db, csv_content, current_user)
 
 
 @router.post("/scheduler/tick", status_code=status.HTTP_200_OK)
@@ -205,11 +194,7 @@ def trigger_scheduler_tick(
     """
     Manually trigger one scheduler tick to process queued jobs and launch nodes.
     Useful for testing. Normal operation: scheduler runs automatically every 1 second.
-
-    **Authentication Required**: User must be logged in.
     """
     from scheduler.engine import broker_tick
     broker_tick()
     return {"message": "Scheduler tick completed"}
-
-    return services.replay_trace(db, csv_content, current_user)

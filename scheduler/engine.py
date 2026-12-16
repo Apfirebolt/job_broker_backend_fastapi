@@ -209,7 +209,6 @@ def broker_tick(now: Optional[datetime] = None) -> None:
     db = SessionLocal()
 
     try:
-        print('Running broker tick at', current_time)
         cloud_services._lock_provider(db)
         _advance_launching_nodes(db, current_time)
         _complete_running_jobs(db, current_time)
