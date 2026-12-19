@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from auth.router import router as auth_router
 from cloud.router import router as cloud_router
 from jobs.router import router as jobs_router
+from voicechat.router import router as voicechat_router
 from scheduler.worker import scheduler_lifespan
 
 app = FastAPI(
@@ -41,6 +42,7 @@ async def health_check():
 app.include_router(auth_router, prefix="")
 app.include_router(cloud_router, prefix="")
 app.include_router(jobs_router, prefix="")
+app.include_router(voicechat_router, prefix="")
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
