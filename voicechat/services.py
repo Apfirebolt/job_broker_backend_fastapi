@@ -83,11 +83,16 @@ class VoiceRoomManager:
     def get_room_or_none(self, room_id: str) -> Optional[VoiceRoom]:
         return self.rooms.get(room_id)
 
-    def add_peer(self, room: VoiceRoom, websocket: WebSocket) -> ConnectedPeer:
+    def add_peer(
+        self,
+        room: VoiceRoom,
+        websocket: WebSocket,
+        display_name: str,
+    ) -> ConnectedPeer:
         peer_id = str(uuid.uuid4())[:8]
         peer = ConnectedPeer(
             peer_id=peer_id,
-            display_name=f"Guest-{peer_id}",
+            display_name=display_name,
             websocket=websocket,
         )
         room.peers[peer_id] = peer
